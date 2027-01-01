@@ -10,7 +10,7 @@ Multi-tenant bakery management platform with a Laravel API and React/Vite fronte
 
 ## Environment
 
-Copy `backend/.env.example` to `backend/.env`, set `APP_KEY`, and configure the PostgreSQL connection (`DB_CONNECTION=pgsql`, host, port, database, username, and password). Add the Google OAuth client ID to `GOOGLE_CLIENT_ID` if Google sign-in is enabled. Set `GEMINI_API_KEY` in the backend environment to enable AI-generated cake designs; the default model is `gemini-3.6-flash`, and `GEMINI_MODEL` can override it.
+Copy `backend/.env.example` to `backend/.env`, set `APP_KEY`, and configure the PostgreSQL connection (`DB_CONNECTION=pgsql`, host, port, database, username, and password). Add the Google OAuth client ID to `GOOGLE_CLIENT_ID` if Google sign-in is enabled. Set `GEMINI_API_KEY` in the backend environment to enable the AI setup assistant and cake design. Gemini Helium (`gemini-helium`) is the default model, with Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite`) as the fallback; `GEMINI_MODEL` and `GEMINI_FALLBACK_MODEL` can override them. OpenRouter fallback is disabled by default to avoid unexpected charges; set `OPENROUTER_FALLBACK_ENABLED=true` only if you want to enable it.
 
 Copy `frontend/.env.example` to `frontend/.env` and set `VITE_GOOGLE_CLIENT_ID` to the same Google OAuth client ID. Do not commit environment files or credentials.
 

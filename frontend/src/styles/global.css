@@ -16,6 +16,93 @@ body {
   min-height: 100vh;
 }
 
+@keyframes storefront-entrance {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 1.5rem, 0) rotateX(3deg);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotateX(0);
+  }
+}
+
+.storefront-story-immersive {
+  background:
+    radial-gradient(ellipse at center, transparent 36%, rgba(3, 24, 22, 0.28) 100%),
+    radial-gradient(ellipse 42% 34% at 54% 40%, rgba(162, 204, 163, 0.2), transparent 100%),
+    linear-gradient(180deg, #0d3933 0%, #10463d 41.5%, #24594e 42%, #173f38 100%);
+  background-attachment: fixed;
+}
+
+.storefront-story-frame {
+  isolation: isolate;
+}
+
+.storefront-story-frame::before {
+  position: absolute;
+  z-index: 0;
+  inset: 42% -50vw -20%;
+  background:
+    repeating-linear-gradient(90deg, rgba(229, 236, 202, 0.035) 0 1px, transparent 1px 110px),
+    repeating-linear-gradient(0deg, rgba(229, 236, 202, 0.035) 0 1px, transparent 1px 70px),
+    radial-gradient(ellipse at 50% 0%, rgba(211, 191, 131, 0.19), transparent 55%),
+    linear-gradient(180deg, rgba(21, 64, 56, 0.16), rgba(4, 27, 24, 0.64));
+  content: "";
+  pointer-events: none;
+  transform: perspective(900px) rotateX(48deg);
+  transform-origin: center top;
+}
+
+.storefront-story-copy {
+  animation: storefront-entrance 750ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.storefront-story-content-stage {
+  display: grid;
+}
+
+.storefront-cake-stage {
+  animation: storefront-entrance 900ms 120ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.storefront-story-copy-content {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.storefront-depth-card {
+  transform-style: preserve-3d;
+  transition: transform 450ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 450ms ease;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .storefront-depth-card:hover {
+    transform: perspective(1000px) rotateX(1deg) rotateY(-1deg) translateY(-0.25rem);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .storefront-story-copy,
+  .storefront-cake-stage {
+    animation: none;
+  }
+
+  .storefront-depth-card {
+    transition: none;
+  }
+
+  .storefront-story-content-stage [aria-hidden="true"] {
+    opacity: 0 !important;
+  }
+
+  .storefront-story-content-stage [aria-hidden="false"] {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}
+
 .swal2-popup.kue-kita-rounded-alert {
   border-radius: 1.25rem !important;
 }

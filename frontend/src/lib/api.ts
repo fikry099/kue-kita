@@ -13,9 +13,16 @@ export function persistAuth(token: string, user: User, tenantSlug: string): void
   localStorage.setItem('bakeagent_user', JSON.stringify({ ...user, tenant_slug: tenantSlug }))
 }
 
+function currentTenantSlug(): string | undefined {
+  const pathname = window.location.pathname
+  const tenantSlug = pathname.match(/^\/t\/([^/]+)/)?.[1]
+  if (tenantSlug) return tenantSlug
+  return pathname.replace(/\/+$/, '') === '/3d' ? 'kue-kita' : undefined
+}
+
 export function authHeaders(): Record<string, string> {
   const token = localStorage.getItem('bakeagent_token')
-  const tenantSlug = window.location.pathname.match(/^\/t\/([^/]+)/)?.[1]
+  const tenantSlug = currentTenantSlug()
   const user = appUser()
   return token && user?.tenant_slug === tenantSlug
     ? { Authorization: 'Bearer ' + token, Accept: 'application/json', 'Content-Type': 'application/json' }
@@ -23,7 +30,7 @@ export function authHeaders(): Record<string, string> {
 }
 
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
-  const tenantSlug = window.location.pathname.match(/^\/t\/([^/]+)/)?.[1]
+  const tenantSlug = currentTenantSlug()
   const tenantPath = tenantSlug && path.startsWith('/api/')
     ? '/api/tenants/' + encodeURIComponent(tenantSlug) + '/' + path.slice(5)
     : path

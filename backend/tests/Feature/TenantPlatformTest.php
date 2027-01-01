@@ -261,7 +261,7 @@ class TenantPlatformTest extends TestCase
         $this->createTenant('prompt-store');
         config([
             'services.gemini.api_key' => 'test-gemini-key',
-            'services.gemini.model' => 'gemini-3.6-flash',
+            'services.gemini.model' => 'gemini-helium',
         ]);
         Http::fake([
             'generativelanguage.googleapis.com/*' => Http::response([
@@ -277,6 +277,11 @@ class TenantPlatformTest extends TestCase
                                 'toppings' => [
                                     ['type' => 'strawberry', 'count' => 4],
                                     ['type' => 'macaron', 'count' => 2],
+                                    ['type' => 'sprinkles', 'count' => 3],
+                                    ['type' => 'drip', 'count' => 1],
+                                    ['type' => 'candle', 'count' => 2],
+                                    ['type' => 'sugar_pearls', 'count' => 4],
+                                    ['type' => 'wafer', 'count' => 2],
                                 ],
                                 'topper_text' => 'Selamat Ulang Tahun',
                                 'side_texts' => [['tier_level' => 2, 'text' => 'Nadia 17']],
@@ -306,6 +311,11 @@ class TenantPlatformTest extends TestCase
             ->assertJsonPath('spec.tiers.0.diameter_cm', 20)
             ->assertJsonPath('spec.tiers.1.flavor', 'chocolate')
             ->assertJsonPath('spec.toppings.0.count', 4)
+            ->assertJsonPath('spec.toppings.2.type', 'sprinkles')
+            ->assertJsonPath('spec.toppings.3.type', 'drip')
+            ->assertJsonPath('spec.toppings.4.type', 'candle')
+            ->assertJsonPath('spec.toppings.5.type', 'sugar_pearls')
+            ->assertJsonPath('spec.toppings.6.type', 'wafer')
             ->assertJsonPath('spec.topper_text', 'Selamat Ulang Tahun')
             ->assertJsonPath('spec.side_texts.0.tier_level', 2)
             ->assertJsonPath('spec.side_texts.0.text', 'Nadia 17')
@@ -315,6 +325,9 @@ class TenantPlatformTest extends TestCase
             ->assertJsonPath('spec.budget_limit', 450000);
 
         Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/models/gemini-helium:generateContent')
+            && data_get($request->data(), 'generationConfig.thinkingConfig.thinkingLevel') === 'MINIMAL'
+            && ! data_get($request->data(), 'generationConfig.temperature'));
     }
 
     public function test_custom_cake_refinement_only_applies_requested_changes_to_the_current_design(): void
@@ -362,7 +375,7 @@ class TenantPlatformTest extends TestCase
                 'version' => '1.0',
                 'title' => 'Kue Cokelat 3 Tingkat',
                 'tiers' => [
-                    ['level' => 1, 'diameter_cm' => 20, 'height_cm' => 10, 'icing_color' => '#7B3F00', 'flavor' => 'chocolate'],
+                    ['level' => 1, 'diameter_cm' => 18.5, 'height_cm' => 11.5, 'icing_color' => '#7B3F00', 'flavor' => 'chocolate'],
                     ['level' => 2, 'diameter_cm' => 14, 'height_cm' => 8, 'icing_color' => '#7B3F00', 'flavor' => 'red velvet'],
                     ['level' => 3, 'diameter_cm' => 10, 'height_cm' => 7, 'icing_color' => '#7B3F00', 'flavor' => 'matcha'],
                 ],
@@ -380,6 +393,8 @@ class TenantPlatformTest extends TestCase
         ])
             ->assertOk()
             ->assertJsonPath('spec.title', 'Kue Pink 3 Tingkat')
+            ->assertJsonPath('spec.tiers.0.diameter_cm', 18.5)
+            ->assertJsonPath('spec.tiers.0.height_cm', 11.5)
             ->assertJsonPath('spec.tiers.0.icing_color', '#FFC0CB')
             ->assertJsonPath('spec.tiers.1.icing_color', '#FFC0CB')
             ->assertJsonPath('spec.tiers.2.icing_color', '#FFC0CB')
@@ -463,11 +478,11 @@ class TenantPlatformTest extends TestCase
         $this->createTenant('fallback-prompt-store');
         config([
             'services.gemini.api_key' => 'test-gemini-key',
-            'services.gemini.model' => 'gemini-3.6-flash',
+            'services.gemini.model' => 'gemini-helium',
             'services.gemini.fallback_model' => 'gemini-3.5-flash-lite',
         ]);
         Http::fake([
-            'generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent' => Http::response([
+            'generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent' => Http::response([
                 'error' => ['status' => 'UNAVAILABLE', 'message' => 'The model is temporarily overloaded.'],
             ], 503),
             'generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent' => Http::response([
@@ -498,18 +513,59 @@ class TenantPlatformTest extends TestCase
         Http::assertSentCount(2);
     }
 
+    public function test_custom_cake_generation_uses_flash_lite_when_helium_returns_invalid_json(): void
+    {
+        $this->createTenant('invalid-json-gemini-fallback-store');
+        config([
+            'services.gemini.api_key' => 'test-gemini-key',
+            'services.gemini.model' => 'gemini-helium',
+            'services.gemini.fallback_model' => 'gemini-3.5-flash-lite',
+            'services.openrouter.api_key' => 'test-openrouter-key',
+            'services.openrouter.fallback_enabled' => false,
+        ]);
+        Http::fake([
+            'generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent' => Http::response([
+                'candidates' => [[
+                    'content' => ['parts' => [['text' => 'invalid json']]],
+                ]],
+            ], 200),
+            'generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent' => Http::response([
+                'candidates' => [[
+                    'content' => ['parts' => [['text' => json_encode([
+                        'title' => 'Kue Cokelat',
+                        'tiers' => [['icing_color' => '#6B3E26', 'flavor' => 'chocolate']],
+                        'toppings' => [],
+                        'topper_text' => '',
+                        'side_texts' => [],
+                        'allergen_notes' => [],
+                    ], JSON_THROW_ON_ERROR)]]],
+                ]],
+            ], 200),
+        ]);
+
+        $this->postJson('/api/tenants/invalid-json-gemini-fallback-store/custom-cakes/generate', [
+            'prompt' => 'Kue cokelat satu tingkat warna cokelat.',
+        ])
+            ->assertOk()
+            ->assertJsonPath('spec.title', 'Kue Cokelat');
+
+        Http::assertSentCount(2);
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), 'openrouter.ai'));
+    }
+
     public function test_custom_cake_generation_uses_openrouter_after_gemini_models_fail_and_normalizes_named_colors(): void
     {
         $this->createTenant('openrouter-fallback-store');
         config([
             'services.gemini.api_key' => 'test-gemini-key',
-            'services.gemini.model' => 'gemini-3.6-flash',
+            'services.gemini.model' => 'gemini-helium',
             'services.gemini.fallback_model' => 'gemini-3.5-flash-lite',
             'services.openrouter.api_key' => 'test-openrouter-key',
             'services.openrouter.model' => 'nvidia/nemotron-3.5-super-vl:free',
+            'services.openrouter.fallback_enabled' => true,
         ]);
         Http::fake([
-            'generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent' => Http::response([
+            'generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent' => Http::response([
                 'error' => ['status' => 'UNAVAILABLE', 'message' => 'The model is temporarily overloaded.'],
             ], 503),
             'generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent' => Http::response([
@@ -551,10 +607,18 @@ class TenantPlatformTest extends TestCase
         $this->createTenant('invalid-json-fallback-store');
         config([
             'services.gemini.api_key' => 'test-gemini-key',
+            'services.gemini.model' => 'gemini-helium',
+            'services.gemini.fallback_model' => 'gemini-3.5-flash-lite',
             'services.openrouter.api_key' => 'test-openrouter-key',
+            'services.openrouter.fallback_enabled' => true,
         ]);
         Http::fake([
-            'generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent' => Http::response([
+            'generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent' => Http::response([
+                'candidates' => [[
+                    'content' => ['parts' => [['text' => 'not valid json']]],
+                ]],
+            ], 200),
+            'generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent' => Http::response([
                 'candidates' => [[
                     'content' => ['parts' => [['text' => 'not valid json']]],
                 ]],
@@ -586,7 +650,7 @@ class TenantPlatformTest extends TestCase
             ->assertOk()
             ->assertJsonPath('spec.title', 'Kue Cokelat');
 
-        Http::assertSentCount(2);
+        Http::assertSentCount(3);
     }
 
     public function test_custom_cake_generation_uses_openrouter_when_gemini_output_fails_validation(): void
@@ -594,10 +658,23 @@ class TenantPlatformTest extends TestCase
         $this->createTenant('invalid-spec-fallback-store');
         config([
             'services.gemini.api_key' => 'test-gemini-key',
+            'services.gemini.model' => 'gemini-helium',
+            'services.gemini.fallback_model' => 'gemini-3.5-flash-lite',
             'services.openrouter.api_key' => 'test-openrouter-key',
+            'services.openrouter.fallback_enabled' => true,
         ]);
         Http::fake([
-            'generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent' => Http::response([
+            'generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent' => Http::response([
+                'candidates' => [[
+                    'content' => ['parts' => [['text' => json_encode([
+                        'title' => 'Kue Cokelat',
+                        'toppings' => [],
+                        'topper_text' => '',
+                        'allergen_notes' => [],
+                    ], JSON_THROW_ON_ERROR)]]],
+                ]],
+            ], 200),
+            'generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent' => Http::response([
                 'candidates' => [[
                     'content' => ['parts' => [['text' => json_encode([
                         'title' => 'Kue Cokelat',
@@ -634,7 +711,7 @@ class TenantPlatformTest extends TestCase
             ->assertOk()
             ->assertJsonPath('spec.title', 'Kue Cokelat');
 
-        Http::assertSentCount(2);
+        Http::assertSentCount(3);
     }
 
     public function test_custom_cake_generation_reads_openrouter_text_content_parts(): void
@@ -643,6 +720,7 @@ class TenantPlatformTest extends TestCase
         config([
             'services.gemini.api_key' => null,
             'services.openrouter.api_key' => 'test-openrouter-key',
+            'services.openrouter.fallback_enabled' => true,
         ]);
         Http::fake([
             'openrouter.ai/api/v1/chat/completions' => Http::response([
@@ -724,7 +802,7 @@ class TenantPlatformTest extends TestCase
             'prompt' => 'Kue ulang tahun warna biru.',
         ])
             ->assertServiceUnavailable()
-            ->assertJsonPath('message', 'Generator AI belum dikonfigurasi. Tambahkan GEMINI_API_KEY atau OPENROUTER_API_KEY pada backend.');
+            ->assertJsonPath('message', 'Generator AI belum dikonfigurasi. Tambahkan GEMINI_API_KEY atau aktifkan OpenRouter fallback pada backend.');
 
         Http::assertNothingSent();
     }
@@ -1098,6 +1176,13 @@ class TenantPlatformTest extends TestCase
                     'cake_3d_viewer' => true,
                     'whatsapp_webhook' => false,
                 ],
+                'setup_context' => [
+                    'initial_request' => 'Toko roti rumahan dengan kue custom.',
+                    'answers' => [
+                        'products' => 'Roti manis dan kue ulang tahun',
+                        'service' => 'Pesan lewat WhatsApp',
+                    ],
+                ],
                 'cashier' => [
                     'email' => 'cashier@setup-store.test',
                     'password' => 'cashier-password',
@@ -1109,7 +1194,8 @@ class TenantPlatformTest extends TestCase
             ->assertJsonPath('config.landing_page.phone_number', '+62 812-3456-7890')
             ->assertJsonPath('config.landing_page.address', 'Jl. Melati No. 8, Bandung')
             ->assertJsonPath('config.landing_page.opening_hours', 'Senin-Sabtu, 07.00-17.00')
-            ->assertJsonPath('config.feature_flags.pos_cashier', true);
+            ->assertJsonPath('config.feature_flags.pos_cashier', true)
+            ->assertJsonPath('config.setup_context.answers.products', 'Roti manis dan kue ulang tahun');
 
         $this->assertDatabaseHas('tenants', [
             'id' => $tenant->id,
@@ -1123,7 +1209,7 @@ class TenantPlatformTest extends TestCase
         ]);
     }
 
-    public function test_setup_assistant_falls_back_to_simple_openrouter_json_when_gemini_returns_no_text(): void
+    public function test_setup_assistant_prefers_the_configured_gemini_flash_lite_model(): void
     {
         $tenant = $this->createTenant('setup-assistant-store');
         $owner = User::create([
@@ -1135,22 +1221,22 @@ class TenantPlatformTest extends TestCase
         ]);
         config([
             'services.gemini.api_key' => 'test-gemini-key',
+            'services.gemini.model' => 'gemini-helium',
+            'services.gemini.fallback_model' => 'gemini-3.5-flash-lite',
             'services.openrouter.api_key' => 'test-openrouter-key',
         ]);
         Http::fake([
-            'generativelanguage.googleapis.com/*' => Http::response([
+            'generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent' => Http::response([
                 'candidates' => [[
                     'content' => [
                         'parts' => [],
                     ],
                 ]],
             ], 200),
-            'openrouter.ai/api/v1/chat/completions' => Http::response([
-                'choices' => [[
-                    'finish_reason' => 'stop',
-                    'message' => [
-                        'content' => [[
-                            'type' => 'text',
+            'generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent' => Http::response([
+                'candidates' => [[
+                    'content' => [
+                        'parts' => [[
                             'text' => json_encode([
                                 'reply' => 'Siap, saya perbarui nama toko dan rekomendasi fitur kasir serta prediksi stok.',
                                 'changes' => [
@@ -1160,6 +1246,12 @@ class TenantPlatformTest extends TestCase
                                         'pos_cashier' => true,
                                         'stock_forecast' => true,
                                     ],
+                                ],
+                                'question' => [
+                                    'topic' => 'service',
+                                    'prompt' => 'Pelanggan Nuwun biasanya memesan lewat mana?',
+                                    'input_type' => 'choice',
+                                    'choices' => ['WhatsApp', 'Datang langsung', 'Keduanya'],
                                 ],
                             ], JSON_THROW_ON_ERROR),
                         ]],
@@ -1202,15 +1294,158 @@ class TenantPlatformTest extends TestCase
             ->assertJsonPath('draft.opening_hours', '')
             ->assertJsonPath('draft.feature_flags.pos_cashier', true)
             ->assertJsonPath('draft.feature_flags.stock_forecast', true)
-            ->assertJsonCount(0, 'questions');
+            ->assertJsonPath('question.topic', 'service')
+            ->assertJsonPath('question.input_type', 'choice')
+            ->assertJsonPath('is_complete', false)
+            ->assertJsonPath('intake_state.asked_topics.0', 'service');
 
         $this->assertStringNotContainsString('"brand_name"', $response->json('reply'));
 
-        Http::assertSent(fn ($request) => str_contains($request->url(), 'generativelanguage.googleapis.com')
-            && str_contains(data_get($request->data(), 'contents.0.parts.0.text', ''), 'Nama toko Roti Pagi'));
-        Http::assertSent(fn ($request) => str_contains($request->url(), 'openrouter.ai/api/v1/chat/completions')
-            && data_get($request->data(), 'response_format.type') === 'json_object'
-            && str_contains(data_get($request->data(), 'messages.0.content', ''), 'Keluarkan tepat satu objek JSON'));
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/models/gemini-3.5-flash-lite:generateContent')
+            && data_get($request->data(), 'generationConfig.thinkingConfig.thinkingLevel') === 'LOW');
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/models/gemini-helium:generateContent'));
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), 'openrouter.ai'));
+    }
+
+    public function test_setup_assistant_adapts_follow_up_to_each_answer_and_returns_a_summary(): void
+    {
+        $tenant = $this->createTenant('guided-setup-store');
+        $owner = User::create([
+            'tenant_id' => $tenant->id,
+            'name' => 'Guided Setup Owner',
+            'email' => 'owner@guided-setup.test',
+            'role' => 'owner',
+            'password' => 'password',
+        ]);
+        config(['services.gemini.api_key' => 'test-gemini-key']);
+        Http::fake([
+            'generativelanguage.googleapis.com/*' => Http::sequence()
+                ->push([
+                    'candidates' => [[
+                        'content' => [
+                            'parts' => [[
+                                'text' => json_encode([
+                                    'reply' => 'Saya mulai menyiapkan profil toko Test1.',
+                                    'changes' => ['brand_name' => 'Test1'],
+                                    'question' => [
+                                        'topic' => 'products',
+                                        'prompt' => 'Menu andalan apa yang paling ingin kamu jual?',
+                                        'input_type' => 'text',
+                                        'choices' => [],
+                                    ],
+                                ], JSON_THROW_ON_ERROR),
+                            ]],
+                        ],
+                    ]],
+                ], 200)
+                ->push([
+                    'candidates' => [[
+                        'content' => [
+                            'parts' => [[
+                                'text' => json_encode([
+                                    'reply' => 'Ooh, roti manis cocok untuk Nuwun. Aku jadi kebayang konsep tokonya.',
+                                    'changes' => ['hero_subtitle' => 'Roti manis dan kue custom untuk momen istimewa.'],
+                                    'question' => [
+                                        'topic' => 'service',
+                                        'prompt' => 'Pelanggan biasanya pesan lewat mana?',
+                                        'input_type' => 'choice',
+                                        'choices' => ['WhatsApp', 'Datang langsung', 'Keduanya'],
+                                    ],
+                                ], JSON_THROW_ON_ERROR),
+                            ]],
+                        ],
+                    ]],
+                ], 200)
+                ->push([
+                    'candidates' => [[
+                        'content' => [
+                            'parts' => [[
+                                'text' => json_encode([
+                                    'reply' => 'Sip, aku siapkan Nuwun untuk roti manis dan pesanan lewat WhatsApp. Profilnya sudah siap kamu tinjau.',
+                                    'changes' => ['feature_flags' => ['whatsapp_webhook' => true]],
+                                    'question' => null,
+                                ], JSON_THROW_ON_ERROR),
+                            ]],
+                        ],
+                    ]],
+                ], 200),
+        ]);
+
+        $initialResponse = $this->actingAs($owner, 'sanctum')
+            ->postJson('/api/tenants/guided-setup-store/setup-assistant', [
+                'message' => 'Buatkan sistem untuk toko roti saya, namanya Test1.',
+                'intake_state' => [
+                    'asked_topics' => [],
+                    'current_question' => null,
+                ],
+                'draft' => [
+                    'brand_name' => 'Toko Saya',
+                    'tagline' => 'Fresh every morning',
+                    'phone_number' => '',
+                    'address' => '',
+                    'opening_hours' => '',
+                    'logo_url' => '',
+                    'primary_color' => '#F59E0B',
+                    'hero_title' => 'Selamat datang di Toko Saya',
+                    'hero_subtitle' => 'Toko roti.',
+                    'cta_text' => 'Lihat katalog',
+                    'show_catalog' => true,
+                    'feature_flags' => [
+                        'pos_cashier' => false,
+                        'stock_forecast' => false,
+                        'custom_orders' => false,
+                        'cake_3d_viewer' => false,
+                        'whatsapp_webhook' => false,
+                    ],
+                ],
+            ])
+            ->assertOk()
+            ->assertJsonPath('draft.brand_name', 'Test1')
+            ->assertJsonPath('reply', 'Saya mulai menyiapkan profil toko Test1.')
+            ->assertJsonPath('question.topic', 'products')
+            ->assertJsonPath('intake_state.asked_topics.0', 'products');
+
+        Http::assertSent(fn ($request) => str_contains(
+            data_get($request->data(), 'contents.0.parts.0.text', ''),
+            'Buatkan sistem untuk toko roti saya, namanya Test1.'
+        ));
+
+        $followupPayload = [
+            'message' => 'Buatkan sistem untuk toko roti saya, namanya Test1.',
+            'messages' => [],
+            'intake_state' => $initialResponse->json('intake_state'),
+            'intake_answers' => ['products' => 'Roti manis'],
+            'latest_answer' => ['topic' => 'products', 'value' => 'Roti manis'],
+            'draft' => $initialResponse->json('draft'),
+        ];
+        $followupResponse = $this->postJson('/api/tenants/guided-setup-store/setup-assistant', $followupPayload)
+            ->assertOk()
+            ->assertJsonPath('question.topic', 'service')
+            ->assertJsonPath('reply', 'Ooh, roti manis cocok untuk Nuwun. Aku jadi kebayang konsep tokonya.')
+            ->assertJsonPath('draft.hero_subtitle', 'Roti manis dan kue custom untuk momen istimewa.')
+            ->assertJsonPath('intake_state.asked_topics.1', 'service');
+
+        Http::assertSent(fn ($request) => str_contains(
+            data_get($request->data(), 'contents.0.parts.0.text', ''),
+            '"jawaban_terbaru":{"topic":"products","value":"Roti manis"}'
+        ));
+
+        $this->postJson('/api/tenants/guided-setup-store/setup-assistant', [
+            'message' => 'Buatkan sistem untuk toko roti saya, namanya Test1.',
+            'intake_state' => $followupResponse->json('intake_state'),
+            'intake_answers' => [
+                'products' => 'Roti manis',
+                'service' => 'WhatsApp',
+            ],
+            'latest_answer' => ['topic' => 'service', 'value' => 'WhatsApp'],
+            'draft' => $followupResponse->json('draft'),
+        ])
+            ->assertOk()
+            ->assertJsonPath('reply', 'Sip, aku siapkan Nuwun untuk roti manis dan pesanan lewat WhatsApp. Profilnya sudah siap kamu tinjau.')
+            ->assertJsonPath('question', null)
+            ->assertJsonPath('is_complete', true)
+            ->assertJsonPath('draft.feature_flags.whatsapp_webhook', true);
     }
 
     public function test_setup_assistant_requires_the_owner_and_reports_missing_ai_configuration(): void
@@ -1258,7 +1493,7 @@ class TenantPlatformTest extends TestCase
         $this->actingAs($owner, 'sanctum')
             ->postJson('/api/tenants/unconfigured-setup-assistant-store/setup-assistant', $payload)
             ->assertServiceUnavailable()
-            ->assertJsonPath('message', 'Asisten setup AI belum dikonfigurasi. Tambahkan GEMINI_API_KEY atau OPENROUTER_API_KEY pada backend.');
+            ->assertJsonPath('message', 'Asisten setup AI belum dikonfigurasi. Tambahkan GEMINI_API_KEY atau aktifkan OpenRouter fallback pada backend.');
     }
 
     public function test_owner_can_upload_a_store_logo(): void

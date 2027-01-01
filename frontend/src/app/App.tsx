@@ -11,6 +11,9 @@ export default function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/" element={<PlatformLandingPage />} />
+        <Route path="/3d" element={<TenantLayout fallbackSlug="kue-kita" />}>
+          <Route index element={<FeatureRoute feature="cake_3d_viewer"><CustomCakePage /></FeatureRoute>} />
+        </Route>
         <Route path="/register-store" element={<RegisterStorePage />} />
         <Route path="/t/:slug" element={<TenantLayout />}>
           <Route index element={<CatalogPage />} />

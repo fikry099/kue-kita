@@ -28,7 +28,10 @@ export type CakeSpec = {
   version: string
   title: string
   tiers: CakeTier[]
-  toppings: Array<{ type: string; count: number }>
+  toppings: Array<{
+    type: 'strawberry' | 'macaron' | 'sprinkles' | 'drip' | 'candle' | 'cherry' | 'sugar_pearls' | 'wafer'
+    count: number
+  }>
   topper_text: string
   side_texts: CakeSideText[]
   character_topper: CakeCharacterTopper

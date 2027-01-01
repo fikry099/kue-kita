@@ -74,6 +74,15 @@ class TenantController extends Controller
             'landing_page.address' => ['nullable', 'string', 'max:300'],
             'landing_page.opening_hours' => ['nullable', 'string', 'max:180'],
             'landing_page.show_catalog' => ['required', 'boolean'],
+            'setup_context' => ['sometimes', 'array:initial_request,answers'],
+            'setup_context.initial_request' => ['sometimes', 'string', 'max:1000'],
+            'setup_context.answers' => ['sometimes', 'array:products,service,features,business_info,catalog,branding'],
+            'setup_context.answers.products' => ['sometimes', 'string', 'max:500'],
+            'setup_context.answers.service' => ['sometimes', 'string', 'max:500'],
+            'setup_context.answers.features' => ['sometimes', 'string', 'max:500'],
+            'setup_context.answers.business_info' => ['sometimes', 'string', 'max:500'],
+            'setup_context.answers.catalog' => ['sometimes', 'string', 'max:500'],
+            'setup_context.answers.branding' => ['sometimes', 'string', 'max:500'],
             'feature_flags.pos_cashier' => ['required', 'boolean'],
             'feature_flags.stock_forecast' => ['required', 'boolean'],
             'feature_flags.custom_orders' => ['required', 'boolean'],
@@ -100,6 +109,9 @@ class TenantController extends Controller
             $config = $lockedTenant->tenant_configs;
             $config['landing_page'] = array_replace($config['landing_page'] ?? [], $validated['landing_page']);
             $config['feature_flags'] = $validated['feature_flags'];
+            if (isset($validated['setup_context'])) {
+                $config['setup_context'] = $validated['setup_context'];
+            }
             $lockedTenant->update([
                 'brand_name' => $validated['landing_page']['brand_name'],
                 'tenant_configs' => $config,
@@ -128,9 +140,25 @@ class TenantController extends Controller
 
         $validated = $request->validate([
             'message' => ['required', 'string', 'min:1', 'max:1000'],
-            'messages' => ['present', 'array', 'max:12'],
-            'messages.*.role' => ['required', Rule::in(['user', 'assistant'])],
-            'messages.*.content' => ['required', 'string', 'max:1000'],
+            'intake_state' => ['sometimes', 'array'],
+            'intake_state.asked_topics' => ['sometimes', 'array', 'max:3'],
+            'intake_state.asked_topics.*' => ['string', Rule::in(['products', 'service', 'features', 'business_info', 'catalog', 'branding'])],
+            'intake_state.current_question' => ['sometimes', 'nullable', 'array:topic,prompt,input_type,choices'],
+            'intake_state.current_question.topic' => ['required_with:intake_state.current_question', Rule::in(['products', 'service', 'features', 'business_info', 'catalog', 'branding'])],
+            'intake_state.current_question.prompt' => ['required_with:intake_state.current_question', 'string', 'max:300'],
+            'intake_state.current_question.input_type' => ['required_with:intake_state.current_question', Rule::in(['text', 'choice'])],
+            'intake_state.current_question.choices' => ['sometimes', 'array', 'max:6'],
+            'intake_state.current_question.choices.*' => ['string', 'max:80'],
+            'latest_answer' => ['sometimes', 'array:topic,value'],
+            'latest_answer.topic' => ['required_with:latest_answer', Rule::in(['products', 'service', 'features', 'business_info', 'catalog', 'branding'])],
+            'latest_answer.value' => ['required_with:latest_answer', 'string', 'max:500'],
+            'intake_answers' => ['sometimes', 'array:products,service,features,business_info,catalog,branding'],
+            'intake_answers.products' => ['sometimes', 'string', 'max:500'],
+            'intake_answers.service' => ['sometimes', 'string', 'max:500'],
+            'intake_answers.features' => ['sometimes', 'string', 'max:500'],
+            'intake_answers.business_info' => ['sometimes', 'string', 'max:500'],
+            'intake_answers.catalog' => ['sometimes', 'string', 'max:500'],
+            'intake_answers.branding' => ['sometimes', 'string', 'max:500'],
             'draft' => ['required', 'array'],
             'draft.brand_name' => ['required', 'string', 'max:120'],
             'draft.tagline' => ['required', 'string', 'max:180'],
@@ -150,35 +178,64 @@ class TenantController extends Controller
             'draft.feature_flags.cake_3d_viewer' => ['required', 'boolean'],
             'draft.feature_flags.whatsapp_webhook' => ['required', 'boolean'],
         ]);
+        if (isset($validated['latest_answer'])) {
+            $currentQuestion = $validated['intake_state']['current_question'] ?? null;
+            $answerTopic = $validated['latest_answer']['topic'];
+            abort_unless(
+                \is_array($currentQuestion)
+                    && $currentQuestion['topic'] === $answerTopic
+                    && ($validated['intake_answers'][$answerTopic] ?? null) === $validated['latest_answer']['value'],
+                422,
+                'Jawaban tidak cocok dengan pertanyaan setup yang sedang aktif.'
+            );
+        }
 
         $geminiApiKey = config('services.gemini.api_key');
         $openRouterApiKey = config('services.openrouter.api_key');
-        $hasGeminiKey = \is_string($geminiApiKey) && $geminiApiKey !== '';
-        $hasOpenRouterKey = \is_string($openRouterApiKey) && $openRouterApiKey !== '';
-        if (! $hasGeminiKey && ! $hasOpenRouterKey) {
-            return response()->json(['message' => 'Asisten setup AI belum dikonfigurasi. Tambahkan GEMINI_API_KEY atau OPENROUTER_API_KEY pada backend.'], 503);
+        $geminiApiKey = \is_string($geminiApiKey) && $geminiApiKey !== '' ? $geminiApiKey : null;
+        $openRouterApiKey = \is_string($openRouterApiKey) && $openRouterApiKey !== '' ? $openRouterApiKey : null;
+        $hasGeminiKey = $geminiApiKey !== null;
+        $hasOpenRouterKey = $openRouterApiKey !== null;
+        $canUseOpenRouter = $hasOpenRouterKey && (bool) config('services.openrouter.fallback_enabled', false);
+        if (! $hasGeminiKey && ! $canUseOpenRouter) {
+            return response()->json(['message' => 'Asisten setup AI belum dikonfigurasi. Tambahkan GEMINI_API_KEY atau aktifkan OpenRouter fallback pada backend.'], 503);
         }
 
         $currentDraft = $validated['draft'];
+        foreach (['phone_number', 'address', 'opening_hours', 'logo_url'] as $optionalField) {
+            $currentDraft[$optionalField] = $currentDraft[$optionalField] ?? '';
+        }
         $systemPrompt = <<<'PROMPT'
-Anda adalah asisten setup toko roti. Jawab dalam bahasa Indonesia dengan singkat dan ramah.
-Keluarkan tepat satu objek JSON: {"reply":"jawaban singkat","changes":{}}.
-reply berisi jawaban atau satu pertanyaan klarifikasi, tanpa JSON atau daftar field.
-changes hanya memuat field yang jelas diminta atau dikonfirmasi pemilik. Jangan mengulang field yang tidak berubah. Jangan mengarang kontak, jam buka, produk, harga, foto, atau preferensi.
-Field yang boleh diubah: brand_name, tagline, phone_number, address, opening_hours, primary_color, hero_title, hero_subtitle, cta_text, show_catalog, feature_flags.
-Untuk feature_flags, gunakan hanya pos_cashier, stock_forecast, custom_orders, cake_3d_viewer, whatsapp_webhook. Jangan ubah logo_url.
-Jika maksud belum jelas, tanyakan satu hal di reply dan kembalikan changes kosong. Jangan mengklaim integrasi sudah aktif.
-Contoh: {"reply":"Baik, nama tokonya saya ubah menjadi Roti Pagi.","changes":{"brand_name":"Roti Pagi"}}
+Kamu adalah partner yang membantu pemilik menyiapkan toko roti. Balas dalam bahasa Indonesia yang hangat, luwes, spesifik pada cerita pemilik, bukan seperti laporan atau template.
+Keluarkan tepat satu JSON: {"reply":"balasan percakapan singkat","changes":{},"question":null}.
+changes hanya mengubah profil dari informasi yang jelas atau saran yang relevan untuk cerita pemilik. Jangan mengarang nomor telepon, alamat, jam buka, harga, stok, foto, atau klaim integrasi aktif.
+Field changes yang diizinkan: brand_name, tagline, phone_number, address, opening_hours, primary_color, hero_title, hero_subtitle, cta_text, show_catalog, feature_flags.
+feature_flags hanya: pos_cashier, stock_forecast, custom_orders, cake_3d_viewer, whatsapp_webhook. Logo tidak boleh diubah.
+question hanya boleh satu pertanyaan lanjutan, atau null jika informasi sudah cukup. Bentuk question: {"topic":"products|service|features|business_info|catalog|branding","prompt":"pertanyaan personal yang singkat","input_type":"text|choice","choices":["pilihan"]}.
+Tanyakan hanya hal berdampak yang tidak bisa disimpulkan dari cerita, draft, atau jawaban sebelumnya. Jangan tanya lagi topik yang sudah ditanyakan/dijawab. Kontak, alamat rinci, jam buka, logo, dan katalog bersifat opsional; jangan jadikan syarat setup kecuali pemilik ingin mencantumkannya.
+Maksimal tiga pertanyaan sepanjang setup. Jika sudah cukup atau batas tercapai, gunakan question null dan beri ringkasan spesifik tentang toko ini.
+Jika input_type choice, buat 2-5 pilihan ringkas yang cocok dengan cerita pemilik dan sertakan pilihan “Lainnya” atau “Belum yakin” bila relevan. Jika butuh jawaban bebas, gunakan text dan choices [].
+Jangan sekadar mengulang jawaban terakhir. Tanggapi secara alami, tunjukkan bahwa konteks sebelumnya dipahami, lalu lanjutkan hanya bila ada keputusan penting.
+Personalisasi tagline, judul, dan deskripsi halaman sebagai saran kreatif berdasarkan cerita pemilik; jangan biarkan placeholder generik jika konteks cukup. Nama toko, kontak, lokasi, jam, harga, stok, dan fakta operasional hanya boleh diisi jika pemilik menyebutkannya.
 PROMPT;
-        $conversation = [...$validated['messages'], ['role' => 'user', 'content' => $validated['message']]];
-        $conversationText = collect($conversation)
-            ->map(static fn (array $item): string => strtoupper($item['role']).': '.$item['content'])
-            ->implode("\n");
-        $userPrompt = 'Nilai profil saat ini (hanya konteks): '
-            .json_encode($currentDraft, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
-            ."\n\nPercakapan:\n".$conversationText;
+        $intakeState = $validated['intake_state'] ?? [];
+        $askedTopics = $intakeState['asked_topics'] ?? [];
+        $intakeAnswers = $validated['intake_answers'] ?? [];
+        $blockedTopics = array_values(array_unique([...$askedTopics, ...array_keys($intakeAnswers)]));
+        if (count($askedTopics) >= 3) {
+            $blockedTopics = ['products', 'service', 'features', 'business_info', 'catalog', 'branding'];
+        }
+        $userPrompt = json_encode([
+            'draft_profil_saat_ini' => $currentDraft,
+            'cerita_awal_pemilik' => $validated['message'],
+            'jawaban_terkonfirmasi' => $intakeAnswers,
+            'pertanyaan_sebelumnya' => $intakeState['current_question'] ?? null,
+            'jawaban_terbaru' => $validated['latest_answer'] ?? null,
+            'topik_yang_sudah_ditanyakan' => $askedTopics,
+            'batas_pertanyaan' => max(0, 3 - count($askedTopics)),
+        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $changesRules = [
-            'reply' => ['required', 'string', 'max:1200'],
+            'reply' => ['required', 'string', 'max:500'],
             'changes' => ['required', 'array:brand_name,tagline,phone_number,address,opening_hours,primary_color,hero_title,hero_subtitle,cta_text,show_catalog,feature_flags'],
             'changes.brand_name' => ['sometimes', 'string', 'max:120'],
             'changes.tagline' => ['sometimes', 'string', 'max:180'],
@@ -196,119 +253,55 @@ PROMPT;
             'changes.feature_flags.custom_orders' => ['sometimes', 'boolean'],
             'changes.feature_flags.cake_3d_viewer' => ['sometimes', 'boolean'],
             'changes.feature_flags.whatsapp_webhook' => ['sometimes', 'boolean'],
+            'question' => ['present', 'nullable', 'array:topic,prompt,input_type,choices'],
+            'question.topic' => ['required_with:question', Rule::in(['products', 'service', 'features', 'business_info', 'catalog', 'branding']), Rule::notIn($blockedTopics)],
+            'question.prompt' => ['required_with:question', 'string', 'max:300'],
+            'question.input_type' => ['required_with:question', Rule::in(['text', 'choice'])],
+            'question.choices' => ['sometimes', 'array', 'max:5'],
+            'question.choices.*' => ['string', 'max:80'],
         ];
-        $providers = [];
+        $providerAttempts = [];
         if ($hasGeminiKey) {
-            $providers[] = 'gemini';
+            $geminiModels = array_unique([
+                config('services.gemini.fallback_model', 'gemini-3.5-flash-lite'),
+                config('services.gemini.model', 'gemini-helium'),
+            ]);
+            foreach ($geminiModels as $model) {
+                if (\is_string($model) && $model !== '') {
+                    $providerAttempts[] = ['provider' => 'gemini', 'model' => $model];
+                }
+            }
         }
-        if ($hasOpenRouterKey) {
-            $providers[] = 'openrouter';
+        if ($canUseOpenRouter) {
+            $providerAttempts[] = [
+                'provider' => 'openrouter',
+                'model' => config('services.openrouter.model', 'nvidia/nemotron-3.5-super-vl:free'),
+            ];
         }
 
         $assistantResult = null;
         $provider = null;
         $successfulProviderResponse = false;
-        foreach ($providers as $providerAttempt) {
-            $provider = $providerAttempt;
-            try {
-                if ($provider === 'gemini') {
-                    $model = config('services.gemini.model', 'gemini-3.6-flash');
-                    $response = Http::connectTimeout(10)
-                        ->timeout(45)
-                        ->withHeaders(['x-goog-api-key' => $geminiApiKey])
-                        ->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", [
-                            'systemInstruction' => ['parts' => [['text' => $systemPrompt]]],
-                            'contents' => [['role' => 'user', 'parts' => [['text' => $userPrompt]]]],
-                            'generationConfig' => [
-                                'temperature' => 0.2,
-                                'maxOutputTokens' => 1000,
-                                'responseMimeType' => 'application/json',
-                            ],
-                        ]);
-                } else {
-                    $model = config('services.openrouter.model', 'nvidia/nemotron-3.5-super-vl:free');
-                    $response = Http::connectTimeout(10)
-                        ->timeout(45)
-                        ->withToken($openRouterApiKey)
-                        ->post('https://openrouter.ai/api/v1/chat/completions', [
-                            'model' => $model,
-                            'messages' => [
-                                ['role' => 'system', 'content' => $systemPrompt],
-                                ['role' => 'user', 'content' => $userPrompt],
-                            ],
-                            'temperature' => 0.2,
-                            'max_tokens' => 1200,
-                            'response_format' => ['type' => 'json_object'],
-                        ]);
-                }
-            } catch (ConnectionException $exception) {
-                Log::warning('Store setup assistant provider could not connect.', [
-                    'tenant_id' => $tenant->id,
-                    'provider' => $provider,
-                    'reason' => $exception->getMessage(),
-                ]);
+        foreach ($providerAttempts as $providerAttempt) {
+            $provider = $providerAttempt['provider'];
+            $attempt = $this->requestSetupAssistantProvider(
+                $provider,
+                $systemPrompt,
+                $userPrompt,
+                $geminiApiKey,
+                $openRouterApiKey,
+                $tenant,
+                $providerAttempt['model']
+            );
+            $successfulProviderResponse = $successfulProviderResponse || $attempt['responded'];
+            if (! $attempt['output']) {
                 continue;
             }
 
-            if (! $response->successful()) {
-                Log::warning('Store setup assistant provider request failed.', [
-                    'tenant_id' => $tenant->id,
-                    'provider' => $provider,
-                    'status' => $response->status(),
-                ]);
+            $assistantResult = $this->validateSetupAssistantOutput($attempt['output'], $changesRules, $tenant, $provider);
+            if (! $assistantResult) {
                 continue;
             }
-
-            $successfulProviderResponse = true;
-            $responseData = $response->json();
-            $rawOutput = $provider === 'openrouter'
-                ? data_get($responseData, 'choices.0.message.content')
-                : data_get($responseData, 'candidates.0.content.parts');
-            if ($provider === 'gemini' && \is_array($rawOutput)) {
-                $rawOutput = collect($rawOutput)
-                    ->map(static fn (mixed $part): mixed => \is_array($part) ? ($part['text'] ?? null) : null)
-                    ->filter(static fn (mixed $text): bool => \is_string($text))
-                    ->implode("\n");
-            } elseif ($provider === 'openrouter' && \is_array($rawOutput)) {
-                $rawOutput = collect($rawOutput)
-                    ->map(static fn (mixed $part): mixed => \is_array($part) ? ($part['text'] ?? null) : null)
-                    ->filter(static fn (mixed $text): bool => \is_string($text))
-                    ->implode("\n");
-            }
-
-            if (! \is_string($rawOutput) || trim($rawOutput) === '') {
-                Log::warning('Store setup assistant provider returned no text content.', [
-                    'tenant_id' => $tenant->id,
-                    'provider' => $provider,
-                    'finish_reason' => $provider === 'openrouter'
-                        ? data_get($responseData, 'choices.0.finish_reason')
-                        : data_get($responseData, 'candidates.0.finishReason'),
-                    'content_type' => \gettype($rawOutput),
-                ]);
-                continue;
-            }
-
-            try {
-                $result = json_decode($rawOutput, true, 512, JSON_THROW_ON_ERROR);
-            } catch (JsonException) {
-                Log::warning('Store setup assistant returned invalid JSON.', [
-                    'tenant_id' => $tenant->id,
-                    'provider' => $provider,
-                ]);
-                continue;
-            }
-
-            $resultValidator = Validator::make(\is_array($result) ? $result : [], $changesRules);
-            if ($resultValidator->fails()) {
-                Log::warning('Store setup assistant response failed validation.', [
-                    'tenant_id' => $tenant->id,
-                    'provider' => $provider,
-                    'errors' => $resultValidator->errors()->toArray(),
-                ]);
-                continue;
-            }
-
-            $assistantResult = $resultValidator->validated();
             break;
         }
 
@@ -330,47 +323,166 @@ PROMPT;
         $updatedDraft['logo_url'] = $currentDraft['logo_url'] ?? '';
 
         $reply = $this->cleanSetupAssistantReply($assistantResult['reply']);
-        if ($reply === '') {
-            Log::warning('Store setup assistant returned no usable reply text.', [
+        $reply = $reply !== '' ? $reply : 'Baik, saya sudah mencatat informasi tersebut.';
+        $question = $assistantResult['question'];
+        $askedTopics = array_values(array_unique([
+            ...$askedTopics,
+            ...($question ? [$question['topic']] : []),
+        ]));
+
+        return response()->json([
+            'reply' => $reply,
+            'question' => $question,
+            'is_complete' => $question === null,
+            'draft' => $updatedDraft,
+            'intake_state' => [
+                'asked_topics' => $askedTopics,
+                'current_question' => $question,
+            ],
+        ]);
+    }
+
+    /**
+     * @return array{responded: bool, output: ?string}
+     */
+    private function requestSetupAssistantProvider(
+        string $provider,
+        string $systemPrompt,
+        string $userPrompt,
+        ?string $geminiApiKey,
+        ?string $openRouterApiKey,
+        Tenant $tenant,
+        string $model
+    ): array {
+        try {
+            if ($provider === 'gemini') {
+                $response = Http::connectTimeout(10)
+                    ->timeout(45)
+                    ->withHeaders(['x-goog-api-key' => $geminiApiKey])
+                    ->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", [
+                        'systemInstruction' => ['parts' => [['text' => $systemPrompt]]],
+                        'contents' => [['role' => 'user', 'parts' => [['text' => $userPrompt]]]],
+                        'generationConfig' => [
+                            'maxOutputTokens' => 512,
+                            'temperature' => 0.2,
+                            'responseMimeType' => 'application/json',
+                            'thinkingConfig' => ['thinkingLevel' => 'LOW'],
+                        ],
+                    ]);
+            } else {
+                $response = Http::connectTimeout(10)
+                    ->timeout(45)
+                    ->withToken($openRouterApiKey)
+                    ->post('https://openrouter.ai/api/v1/chat/completions', [
+                        'model' => $model,
+                        'messages' => [
+                            ['role' => 'system', 'content' => $systemPrompt],
+                            ['role' => 'user', 'content' => $userPrompt],
+                        ],
+                        'temperature' => 0.2,
+                        'max_tokens' => 512,
+                        'response_format' => ['type' => 'json_object'],
+                    ]);
+            }
+        } catch (ConnectionException $exception) {
+            Log::warning('Store setup assistant provider could not connect.', [
+                'tenant_id' => $tenant->id,
+                'provider' => $provider,
+                'reason' => $exception->getMessage(),
+            ]);
+
+            return ['responded' => false, 'output' => null];
+        }
+
+        if (! $response->successful()) {
+            Log::warning('Store setup assistant provider request failed.', [
+                'tenant_id' => $tenant->id,
+                'provider' => $provider,
+                'status' => $response->status(),
+            ]);
+
+            return ['responded' => false, 'output' => null];
+        }
+
+        $responseData = $response->json();
+        $rawOutput = $provider === 'openrouter'
+            ? data_get($responseData, 'choices.0.message.content')
+            : data_get($responseData, 'candidates.0.content.parts');
+        if (\is_array($rawOutput) && \is_string($rawOutput['text'] ?? null)) {
+            $rawOutput = $rawOutput['text'];
+        } elseif (\is_array($rawOutput)) {
+            $rawOutput = collect($rawOutput)
+                ->map(static fn (mixed $part): mixed => \is_array($part) && ($part['thought'] ?? false) !== true
+                    ? ($part['text'] ?? null)
+                    : null)
+                ->filter(static fn (mixed $text): bool => \is_string($text))
+                ->implode("\n");
+        }
+
+        if (! \is_string($rawOutput) || trim($rawOutput) === '') {
+            Log::warning('Store setup assistant provider returned no text content.', [
+                'tenant_id' => $tenant->id,
+                'provider' => $provider,
+                'finish_reason' => $provider === 'openrouter'
+                    ? data_get($responseData, 'choices.0.finish_reason')
+                    : data_get($responseData, 'candidates.0.finishReason'),
+                'content_type' => \gettype($rawOutput),
+            ]);
+
+            return ['responded' => true, 'output' => null];
+        }
+
+        return ['responded' => true, 'output' => $rawOutput];
+    }
+
+    private function validateSetupAssistantOutput(string $output, array $rules, Tenant $tenant, string $provider): ?array
+    {
+        try {
+            $result = json_decode($output, true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            Log::warning('Store setup assistant returned invalid JSON.', [
                 'tenant_id' => $tenant->id,
                 'provider' => $provider,
             ]);
 
-            return response()->json(['message' => 'Jawaban asisten AI tidak valid. Coba kirim pesan lagi.'], 502);
+            return null;
         }
 
-        return response()->json([
-            'reply' => $reply,
-            'questions' => [],
-            'draft' => $updatedDraft,
-        ]);
+        if (data_get($result, 'question.input_type') === 'choice') {
+            $rules['question.choices'][] = 'required';
+            $rules['question.choices'][] = 'min:2';
+        }
+
+        $validator = Validator::make(\is_array($result) ? $result : [], $rules);
+        if ($validator->fails()) {
+            Log::warning('Store setup assistant response failed validation.', [
+                'tenant_id' => $tenant->id,
+                'provider' => $provider,
+                'errors' => $validator->errors()->toArray(),
+            ]);
+
+            return null;
+        }
+
+        return $validator->validated();
     }
 
     private function cleanSetupAssistantReply(string $reply): string
     {
         $reply = preg_split('/\r?\n\s*(?:Berikut|Ini)\s+beberapa\s+pertanyaan\b[^:\r\n]*:\s*/iu', $reply, 2)[0];
         $reply = preg_split('/(?:\r?\n\s*|\s+)(?:```(?:json)?\s*|\{\s*"(?:brand_name|tagline|phone_number|address|opening_hours|logo_url|primary_color|hero_title|hero_subtitle|cta_text|show_catalog|feature_flags)"\s*:)/iu', $reply, 2)[0];
-
-        return trim($reply);
-    }
-
-    private function toStrictJsonSchema(array $schema): array
-    {
-        if (isset($schema['type']) && \is_string($schema['type'])) {
-            $schema['type'] = strtolower($schema['type']);
-        }
-        if (isset($schema['properties']) && \is_array($schema['properties'])) {
-            foreach ($schema['properties'] as $name => $property) {
-                $schema['properties'][$name] = $this->toStrictJsonSchema($property);
-            }
-            $schema['required'] = array_keys($schema['properties']);
-            $schema['additionalProperties'] = false;
-        }
-        if (isset($schema['items']) && \is_array($schema['items'])) {
-            $schema['items'] = $this->toStrictJsonSchema($schema['items']);
+        $reply = trim($reply);
+        if (str_ends_with($reply, '?')) {
+            $prefix = substr($reply, 0, -1);
+            $sentenceBoundary = max(
+                strrpos($prefix, '.') ?: -1,
+                strrpos($prefix, '!') ?: -1,
+                strrpos($prefix, "\n") ?: -1
+            );
+            $reply = trim(substr($prefix, 0, $sentenceBoundary + 1));
         }
 
-        return $schema;
+        return $reply;
     }
 
     public function uploadLogo(Request $request, string $slug)

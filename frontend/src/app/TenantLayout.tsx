@@ -22,8 +22,8 @@ export function FeatureRoute({ feature, children }: { feature: keyof TenantConfi
   return config.feature_flags[feature] ? children : <Navigate to={`/t/${tenant.slug}`} replace />
 }
 
-export function TenantLayout() {
-  const { slug = '' } = useParams()
+export function TenantLayout({ fallbackSlug = '' }: { fallbackSlug?: string } = {}) {
+  const { slug = fallbackSlug } = useParams()
   const location = useLocation()
   const [tenantData, setTenantData] = useState<{ tenant: TenantData; config: TenantConfig } | null>(null)
   const [error, setError] = useState('')

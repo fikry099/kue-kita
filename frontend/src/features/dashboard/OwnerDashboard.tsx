@@ -6,6 +6,7 @@ import {
   ChartColumnIncreasing,
   ClipboardList,
   LayoutDashboard,
+  LogOut,
   MessageCircle,
   ReceiptText,
   Settings,
@@ -13,6 +14,7 @@ import {
   TriangleExclamationPoint,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
 import { PendingApprovalsPanel } from '@/features/approvals/PendingApprovalsPanel'
 import { OwnerCakeViewerPanel } from '@/features/dashboard/OwnerCakeViewerPanel'
 import { ProductManagementPanel } from '@/features/dashboard/ProductManagementPanel'
@@ -34,6 +36,7 @@ const compactRupiah = (amount: number) => {
 
 export function OwnerPage() {
   const { tenant, config } = useTenant()
+  const navigate = useNavigate()
   const dashboardTheme = config.dashboard_theme
   const [data, setData] = useState<any>(null)
   const [error, setError] = useState('')
@@ -52,6 +55,22 @@ export function OwnerPage() {
   }, [tenant.slug, tenant.is_setup_completed])
 
   const user = appUser()
+  const logout = async () => {
+    let logoutError = ''
+    if (user) {
+      try {
+        await api('/api/auth/logout', { method: 'POST', headers: authHeaders() })
+      } catch (reason) {
+        logoutError = reason instanceof Error ? reason.message : 'Server gagal mencatat proses logout.'
+      }
+    }
+
+    localStorage.removeItem('bakeagent_token')
+    localStorage.removeItem('bakeagent_user')
+    if (logoutError) await showErrorAlert(`Sesi di perangkat ini sudah diakhiri, tetapi proses logout server gagal: ${logoutError}`)
+    else await showSuccessAlert('Anda berhasil keluar.')
+    navigate(`/t/${tenant.slug}`)
+  }
   const sidebarItems: Array<{ key: typeof activeTab; icon: LucideIcon; label: string }> = [
     { key: 'overview', icon: LayoutDashboard, label: 'Ringkasan' },
     { key: 'products', icon: CakeSlice, label: 'Produk' },
@@ -180,7 +199,7 @@ export function OwnerPage() {
           <span>Pengaturan</span>
         </button>
 
-        <div className="hidden border-t border-stone-200 pt-4 lg:absolute lg:bottom-5 lg:left-3 lg:right-3 lg:block">
+        <div className="mt-5 border-t border-stone-200 pt-4 lg:absolute lg:bottom-5 lg:left-3 lg:right-3">
           <div className="flex items-center gap-3 rounded-xl px-2 py-2">
             {user?.avatar_url
               ? <img src={user.avatar_url} alt="" className="h-9 w-9 rounded-full" />
@@ -190,6 +209,14 @@ export function OwnerPage() {
               <p className="truncate text-xs text-stone-400">{user?.email || 'Owner toko'}</p>
             </div>
           </div>
+          <button
+            type="button"
+            onClick={logout}
+            className="mt-2 flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-bold text-stone-600 transition hover:bg-red-50 hover:text-red-700"
+          >
+            <LogOut className="shrink-0" size={18} strokeWidth={2.4} aria-hidden="true" />
+            <span>Keluar</span>
+          </button>
         </div>
       </aside>
 
